@@ -1,6 +1,7 @@
 """MK Family: мозг бота. Один код для Salebot, веб-чата и Meta Cloud API.
 Запуск: python bot.py  (рядом файл MK_Family_menu_database.csv)"""
-import csv, json, os, re, datetime as dt, urllib.request
+import csv, html, json, os, re, datetime as dt, urllib.request
+from collections import Counter
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 TZ = dt.timezone(dt.timedelta(hours=5))          # Актобе
@@ -18,29 +19,39 @@ CUISINE = {"Wok Point": "азиат паназиат вок рамен ролл 
            "Taksim Fast Food": "турецк донер дурум пиде фастфуд",
            "Friday": "куриц тауык шницел", "Afsona Family": "семейн детск балалар",
            "NAN": "завтрак торт выпечк пекарн", "Traveler": "кофе десерт"}
-FOOD = "пицц ананас бешбармак плов донер дурум рамен ролл суши манты лагман бургер суп салат торт куырдак шашлык пиде вок сомян".split()
+FOOD = "чай кофе десерт напиток пельмен паста завтрак круассан наггетс пахлав бургер самса шурпа гамбургер напитк пицц ананас бешбармак плов донер дурум рамен ролл суши манты лагман бургер суп салат торт куырдак шашлык пиде вок сомян".split()
 
 def load(path="MK_Family_menu_database.csv"):
     rows = list(csv.DictReader(open(path, encoding="utf-8-sig")))
     def col(*names):
         for n in names:
             for k in rows[0]:
-                if n in k.lower(): return k
+                if n in k.lower() and not (n == "name" and "restaurant" in k.lower()): return k
         raise SystemExit(f"Нет колонки {names}. Есть: {list(rows[0])}")
     r, n, p, c, s = col("restaurant", "ресторан"), col("name", "dish", "назван", "блюдо"), \
         col("price", "цена"), col("categor", "катег"), col("spiciness", "остр")
+    extra = lambda x, k: (x.get(k) or "").strip()
     menu = []
     for x in rows:
         key = next((k for k in sorted(REST, key=len, reverse=True) if norm(k) in norm(x[r])), None)
         price = re.sub(r"\D", "", x[p].split(".")[0])
         if key and price:
             menu.append(dict(rest=key, name=x[n].strip(), price=int(price), cat=norm(x[c]),
+                             text=(extra(x, "description") + " " + extra(x, "composition")).strip(),
+                             note=extra(x, "spiciness_note"),
                              spicy=norm(x[s]).startswith("остр") or norm(x[s]) in ("да", "yes")))
     if not menu: raise SystemExit("Меню пустое: проверь названия ресторанов и цены")
     return menu
 
-SIDE = re.compile("напит|чай|кофе|соус|десерт|добав|хлеб|лепеш|гарнир|сусын|drink|sauce")
-DRINK = re.compile("напит|чай|айран|кола|лимонад|морс|сусын|drink")
+SIDE = re.compile("напит|лимонад|чай|соус|десерт|пахлав|сладост|выпечк|хлеб|гарнир|салат|закуск|снеки|на компанию|детск")
+DRINKNAME = re.compile(r"^(чай|латте|лимонад|айс ти)\b")
+
+def is_side(i, s=None):
+    if s and s.get("kids") and "детск" in i["cat"]: return False
+    return bool(SIDE.search(i["cat"]) or DRINKNAME.search(norm(i["name"])))
+
+def has(i, words):
+    return all(w in norm(i["name"]) + " " + i["cat"] for w in words)
 
 def llm(text):
     """Модель только извлекает параметры. Ответы и цены формирует код."""
@@ -58,95 +69,197 @@ def llm(text):
     except Exception as e:
         print("LLM:", e); return {}
 
+UNITS = dict(zip("один одна одного бир два две двое двоих вдвоем еки екеу три трое троих втроем уш ушеу четыре четверо четверых пять пятеро пятерых бесеу шесть шестеро алты алтау семь семеро семерых жети жетеу восемь восьмеро сегиз девять тогыз десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать двадцать жиырма тридцать отыз сорок кырык пятьдесят елу".split(),
+    [1,1,1,1,2,2,2,2,2,2,2,3,3,3,3,3,3,4,4,4,5,5,5,5,6,6,6,6,7,7,7,7,7,8,8,8,9,9,10,11,12,13,14,15,20,20,30,30,40,40,50,50]))
+
+def numbers(t):
+    """'семь тысяч' -> '7000', 'жети адам' -> '7 адам'. Текст уже после norm()."""
+    for w, v in (("жен[иы]", 7), ("торт", 4), ("бес", 5), ("он", 10)):   # двусмысленные слова
+        t = re.sub(rf"\b{w}\b(?=\s+(?:адам|киси|мын))", str(v), t)
+    words = "|".join(sorted(UNITS, key=len, reverse=True))
+    t = re.sub(rf"\b(?:{words})\b(?:\s+(?:{words})\b)*", lambda m: str(sum(UNITS[w] for w in m[0].split())), t)
+    return re.sub(r"(\d+)\s*(?:тысяч\w*|тыщ\w*|мын\w*)", lambda m: str(int(m[1]) * 1000), t)
+
+ALIAS = {"afsona family": "Afsona Family", "афсона фэмили": "Afsona Family", "afsona": "AFSONA", "афсон": "AFSONA",
+         "sarqyt": "Sarqyt", "саркыт": "Sarqyt", "wok point": "Wok Point", "вок поинт": "Wok Point",
+         "taksim": "Taksim Fast Food", "таксим": "Taksim Fast Food", "friday": "Friday", "фрайдей": "Friday",
+         "traveler": "Traveler", "тревел": "Traveler", "из nan": "NAN", "из нан": "NAN"}
+ALLERGY = {"лук": ["лук"], "орех": ["орех", "арахис", "фисташ", "миндал", "кешью"],
+           "молок|молоч|лактоз|\\bсутсиз": ["молок", "молоч", "сыр", "сливк", "сливоч", "сметан", "йогурт"],
+           "вегетар": "мяс кур говя барани конин рыб кревет фарш колбас донер казы утк индейк бекон ветчин лосос тунец морепр".split()}
+
+def named_in(t):
+    found = []
+    for a, r in ALIAS.items():
+        if a in t: found.append(r); t = t.replace(a, " ")
+    return found
+
+def zone_of(t):
+    if re.search("за ?город|нур.?сити|келешек|заречн|пригород|кала сырт", t): return "за городом"
+    if re.search("по городу|в городе|\\bгород\\b|\\bкала(?:да| ишинде)?\\b", t): return "город"
+
 def parse(text):
-    t = norm(text); d = {}
-    m = re.search(r"(\d[\d ]{2,})\s*(₸|тг|тенге)?|(\d+)\s*(к\b|тыс|мын)", t)
-    if m and (m[3] or int(m[1].replace(" ", "")) >= 300):
-        d["budget"] = int(m[3]) * 1000 if m[3] else int(m[1].replace(" ", ""))
-    words = {"один": 1, "одного": 1, "двое": 2, "двоих": 2, "еки": 2, "трое": 3, "троих": 3, "уш": 3, "четвер": 4, "торт адам": 4, "пятеро": 5, "бес адам": 5}
-    m = re.search(r"(?:нас|на)\s+(\d{1,2})\b(?!\s*[:\d])|(\d{1,2})\s*(?:чел|адам|персон)", t)
+    t = numbers(norm(text)); d = {}
+    clock = re.search(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b|(?:\bк|\bв|сагат)\s+([01]?\d|2[0-3])\b(?!\s*(?:чел|адам|\d))(\s*(?:вечер|кешк))?", t)
+    if clock:
+        h = int(clock[1] or clock[3]) + (12 if clock[4] and int(clock[3]) < 12 else 0)
+        d["wanted"] = h * 60 + int(clock[2] or 0)
+        t = t[:clock.start()] + t[clock.end():]
+    m = re.search(r"(\d[\d ]{2,})|(\d+)\s*(?:к\b|тыс)", t)
+    if m and (m[2] or int(m[1].replace(" ", "")) >= 300):
+        d["budget"] = int(m[2]) * 1000 if m[2] else int(m[1].replace(" ", ""))
+    m = re.search(r"(?:нас|на)\s+(\d{1,2})\b|\b(\d{1,2})\s*(?:-?х\s*)?(?:чел|адам|персон|киси)", t)
     if m: d["people"] = int(m[1] or m[2])
-    else:
-        for w, v in words.items():
-            if re.search(rf"\b{w}", t): d["people"] = v
+    elif re.fullmatch(r"\s*(?:нас\s+)?\d{1,2}\s*", t): d["people"] = int(re.search(r"\d+", t)[0])
+    g = re.search(r"\b(двое|двоих|вдвоем|екеу|трое|троих|втроем|ушеу|четверо|четверых|пятеро|пятерых|бесеу|шестеро|алтау|семеро|семерых|жетеу|восьмеро)\b", norm(text))
+    if g and "people" not in d: d["people"] = UNITS[g[1]]
     if re.search(r"без остр|не остр|неостр|остр\w* емес|ащы емес|ащысыз", t): d["spicy"] = False
     elif re.search("остр|ащы", t): d["spicy"] = True
     for k, keys in CUISINE.items():
         if any(w in t for w in keys.split()): d["cuisine"] = k; break
-    for k in REST:
-        if norm(k) in t: d["named"] = k
+    if named_in(t): d["named"] = named_in(t)[0]
     f = [w for w in FOOD if re.search(rf"\b{w}", t)]
     if f: d["dish"] = f
+    if re.search("достав|жеткиз|привез", t): d["mode"] = "доставка"
+    if re.search("самовыв|алып кет|озим", t): d["mode"] = "самовывоз"
+    if re.search("детск|ребен|балалар", t): d["kids"] = True
+    if zone_of(t): d.update(zone=zone_of(t), mode="доставка")
+    ex = [w for k, v in ALLERGY.items() if re.search(k, t) and re.search("без|аллерг|вегетар|сиз", t) for w in v]
+    if ex: d.update(exclude=ex, allergy=text)
     return d
 
 def mins(m): return f"{m//60%24:02d}:{m%60:02d}"
 def earliest(): n = now(); return n.hour * 60 + n.minute + 60
 
 def slot(rest, mode, wanted=None):
-    """Ближайшее реальное время сегодня (или None)."""
     o, c = REST[rest]
     if mode == "доставка": o, c = max(o, 600), min(c, 1440)
-    t = max(wanted or 0, earliest(), o + 60)
+    t = max(wanted or 0, earliest(), o)
     return t if t <= c else None
 
 def total(s): return sum(i["price"] * q for i, q in s["cart"])
-def lines(s): return "\n".join(f"• {i['name']} × {q} = {i['price']*q} ₸" for i, q in s["cart"])
+def rests(s): return list(dict.fromkeys(i["rest"] for i, _ in s["cart"]))
+def lines(s): return "\n".join(f"• {i['name']} ({i['rest']}) × {q} = {i['price']*q} ₸" +
+                               (f"\n  ⚠ {i['note']}" if "пода" in norm(i["note"]) else "") for i, q in s["cart"])
+def safe(i, s):
+    ex = s.get("exclude")
+    return not (s.get("spicy") is False and i["spicy"]) and (
+        not ex or bool(i["text"]) and not any(w in norm(i["name"] + " " + i["text"]) for w in ex))
 
 def build(menu, rest, s):
-    items = [i for i in menu if i["rest"] == rest and not SIDE.search(i["cat"])
-             and not (s.get("spicy") is False and i["spicy"])]
-    for w in s.get("dish", []):
-        items = [i for i in items if w in norm(i["name"])]
+    items = [i for i in menu if i["rest"] == rest and safe(i, s) and (s.get("dish") or not is_side(i, s))]
+    if s.get("kids") and not s.get("dish"): items = [i for i in items if "детск" in i["cat"]]
+    if s.get("dish"): items = [i for i in items if has(i, s["dish"])]
     if not items: return []
-    people, budget = s["people"], s.get("budget")
-    share = budget / people if budget else sorted(i["price"] for i in items)[len(items)//2]
-    fit = [i for i in items if i["price"] <= share]
+    people = s["people"]
+    share = s["budget"] / people if s.get("budget") else sorted(i["price"] for i in items)[len(items)//2]
+    fit = sorted((i for i in items if i["price"] <= share), key=lambda i: -i["price"])
     if not fit: return []
-    fit.sort(key=lambda i: -i["price"])
-    picks = fit[:min(2, people)]
+    count = min(4 if people >= 6 else 2, people)          # компании: больше разных блюд
+    picks = list({i["cat"]: i for i in reversed(fit)}.values())
+    picks = sorted(picks, key=lambda i: -i["price"])[:count]
+    picks += [i for i in fit if i not in picks][:count - len(picks)]
     return [(i, people // len(picks) + (n < people % len(picks))) for n, i in enumerate(picks)]
 
+def multi(menu, text, s):
+    """'плов из Afsona и торт из NAN' -> общая корзина."""
+    cart, miss = [], []
+    for part in re.split(r",| и | плюс | жане ", numbers(norm(text))):
+        r, words = named_in(part), [w for w in FOOD if re.search(rf"\b{w}", part)]
+        if not r or not words: continue
+        found = [i for i in menu if i["rest"] == r[0] and safe(i, s) and has(i, words)]
+        q = re.search(r"\b(\d{1,2})\b", part)
+        if found: cart.append((min(found, key=lambda i: i["price"]), int(q[1]) if q else 1))
+        else: miss.append(f"{' '.join(words)}… в {r[0]}")
+    return cart, miss
+
 def upsell(menu, s):
-    pool = [i for i in menu if i["rest"] == s["rest"] and DRINK.search(i["cat"] + " " + norm(i["name"]))]
-    return min(pool, key=lambda i: i["price"]) if pool else None
+    have = norm(" ".join(i["name"] for i, _ in s["cart"]))
+    want = "чай" if re.search("плов|манты|лагман|бешбармак|куырдак", have) else \
+           "айран|кола" if re.search("донер|дурум|пиде", have) else "напит|чай|кола|лимонад|морс|айран"
+    pool = [i for i in menu if i["rest"] in rests(s) and safe(i, s) and i not in [c for c, _ in s["cart"]]
+            and (re.search("напит|лимонад|чай|кисломолоч|десерт|салат", i["cat"]) or DRINKNAME.search(norm(i["name"])))]
+    if not pool: return None
+    left = s["budget"] - total(s) if s.get("budget") else 10**9
+    return min(pool, key=lambda i: (i["price"] > left, not re.search(want, norm(i["name"])), "ред булл" in norm(i["name"]), i["price"]))
+
+def log(kind, text):
+    with open("queries.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": kind, "text": text}, ensure_ascii=False) + "\n")
+
+def offer(s, head):
+    s["step"] = "choose"
+    warn = "\nПодбор по описанию: полного состава у нас нет, гарантировать не могу, уточнит оператор." if s.get("exclude") else ""
+    return f"{head}\n{lines(s)}\nИтого {total(s)} ₸.{warn}\nОформляем? (да / нет)"
 
 def recommend(menu, s):
-    d, r = s.get("dish"), s.get("named")
-    if d and not any(all(w in norm(i["name"]) for w in d) and r in (None, i["rest"]) for i in menu):
-        alt = [i for i in menu if all(w in norm(i["name"]) for w in d)] or [i for i in menu if d[0] in norm(i["name"])]
-        head = (f"В {r}" if r else "В меню группы") + " такого блюда я не нашёл."
-        s.pop("dish"); s.pop("named", None); s.pop("cuisine", None)
-        if not alt: return head + " Напишите, какую кухню хотите?"
-        i = min(alt, key=lambda x: x["price"]); q = s.get("people", 1)
-        s.update(rest=i["rest"], cart=[(i, q)], step="choose")
-        return f"{head} Есть {i['name']} в {i['rest']} за {i['price']} ₸. Подойдёт? (да / нет)"
-    cheapest = min(i["price"] for i in menu if not SIDE.search(i["cat"]))
-    if s.get("budget") and s.get("people") and cheapest * s["people"] > s["budget"]: s.setdefault("spicy", True)
-    if "people" not in s: s["step"] = "slots"; return "На сколько человек? (Неше адамга?)"
-    if "spicy" not in s: s["step"] = "spicy"; return "Острое или не острое? (Ащы ма, ащы емес пе?)"
-    want = s.get("named") or s.get("cuisine")
+    want, dish = s.get("named") or s.get("cuisine"), s.get("dish")
     missing = ""
-    if s.get("dish"):
-        here = [i for i in menu if all(w in norm(i["name"]) for w in s["dish"]) and want in (None, i["rest"])]
-        if here: want = here[0]["rest"]
-        else: missing = f"В {want} этого блюда нет. "; s.pop("dish")
-    order = [want] if want else list(REST)
-    for rest in order:
+    if dish and not any(has(i, dish) and want in (None, i["rest"]) for i in menu):
+        log("не нашли", " ".join(dish) + (f" в {want}" if want else ""))
+        other = [i for i in menu if has(i, dish)] or [i for i in menu if has(i, dish[:1])]
+        missing = (f"В {want}" if want else "В меню группы") + " такого блюда я не нашёл. "
+        asked = dish
+        for k in ("dish", "named", "cuisine"): s.pop(k, None)
+        dish = want = None
+        if other:
+            i = min(other, key=lambda x: (not all(w in norm(x["name"]) for w in asked[:1]), x["price"])); s["cart"] = [(i, s.get("people", 1))]
+            return offer(s, missing + "Есть похожее, подойдёт?")
+        return missing + "Напишите, какую кухню хотите?"
+    if "people" not in s: s["step"] = "slots"; return missing + "На сколько человек? (Неше адамга?)"
+    if s.get("budget") and s.get("people") and s["budget"] < s["people"] * min(i["price"] for i in menu if not is_side(i)):
+        s.setdefault("spicy", True)          # денег заведомо не хватит: сразу даём дешёвый вариант
+    if "spicy" not in s: s["step"] = "spicy"; return missing + "Острое или не острое? (Ащы ма, ащы емес пе?)"
+    if dish and not want:
+        want = next(i["rest"] for i in menu if has(i, dish))
+    for rest in ([want] if want else REST):
         if not slot(rest, "самовывоз"): continue
-        cart = build(menu, rest, s)
-        if not cart: continue
-        s.update(rest=rest, cart=cart, step="choose")
-        note = "" if slot(rest, "доставка") else " (сегодня уже только самовывоз)"
-        why = "там есть то, что вы просили" if want else "подходит под число гостей и бюджет"
-        return (f"{missing}Советую {rest}: {why}{note}.\n{lines(s)}\nИтого {total(s)} ₸ на {s['people']} чел.\n"
-                "Оформляем? (да / нет)")
-    cheap = [i for i in menu if not SIDE.search(i["cat"]) and (not want or i["rest"] == want)
-             and slot(i["rest"], "самовывоз") and not (s.get("spicy") is False and i["spicy"])]
-    if not cheap: return missing + "Сегодня на это уже не успеть. Напишите другую кухню."
-    i = min(cheap, key=lambda x: x["price"]); s.pop("budget", None)
-    s.update(rest=i["rest"], cart=[(i, s["people"])], step="choose")
-    return (f"{missing}В этот бюджет уложиться не получится. Самый доступный вариант в {i['rest']}:\n"
-            f"{lines(s)}\nИтого {total(s)} ₸. Оформляем?")
+        s["cart"] = build(menu, rest, s)
+        if not s["cart"]: continue
+        label = {"Wok Point": "паназиатская кухня", "Sarqyt": "казахская кухня", "AFSONA": "узбекская кухня",
+                 "Taksim Fast Food": "турецкий фастфуд", "Friday": "халал-фастфуд с курицей",
+                 "Afsona Family": "семейный ресторан с детским меню", "NAN": "пекарня и завтраки", "Traveler": "кофейня"}
+        why = label[rest] + (", и там есть то, что вы просили" if s.get("dish") else ", подходит под число гостей и бюджет")
+        return offer(s, f"{missing}Советую {rest}: {why}.")
+    cheap = [i for i in menu if (has(i, s["dish"]) if s.get("dish") else not is_side(i, s)) and want in (None, i["rest"])
+             and slot(i["rest"], "самовывоз") and safe(i, s)]
+    if not cheap and s.get("exclude"):
+        return ("По описаниям блюд подходящего без этих продуктов не нашёл. Полного состава у нас нет, "
+                "уточните у оператора или напишите другую кухню.")
+    if not cheap: return missing + "Подходящего сейчас не нашёл. Напишите другую кухню или пожелание."
+    i = min(cheap, key=lambda x: x["price"]); s.pop("budget", None); s["cart"] = [(i, s["people"])]
+    return offer(s, f"{missing}В этот бюджет уложиться не получится. Самый доступный вариант:")
+
+ZONE_Q = ("Доставка по городу или за город (Нур-Сити, Келешек, Заречный, пригород)?\n"
+          "Бесплатно: по городу от 7 000 ₸, за городом от 15 000 ₸.")
+
+def fee(s):
+    limit = 7000 if s["zone"] == "город" else 15000
+    out = []
+    for r in rests(s):                                      # каждый ресторан отдельно
+        part = sum(i["price"] * q for i, q in s["cart"] if i["rest"] == r)
+        out.append(f"{r}: " + ("доставка бесплатная" if part >= limit else
+                   f"курьер от 600 ₸ (точную цену назовёт оператор), до бесплатной не хватает {limit-part} ₸"))
+    return "\n".join(out)
+
+def advance(s):
+    """Спрашивает только то, чего гость ещё не сказал."""
+    if not s.get("mode"): s["step"] = "mode"; return "Доставка или самовывоз?"
+    if s["mode"] == "доставка":
+        if not s.get("zone"): s["step"] = "zone"; return ZONE_Q
+        if not s.get("address"): s["step"] = "address"; return fee(s) + "\nНапишите адрес (тестовый)."
+    if "wanted" not in s: s["step"] = "time"; return "К какому времени? (например 19:00 или «скорее»)"
+    got = [slot(r, s["mode"], s["wanted"]) for r in rests(s)]
+    if not all(got): s.pop("wanted"); s["step"] = "time"; return "Сегодня к этому времени не успеть. Напишите другое или «заново»."
+    s["time"] = max(got)
+    if s["wanted"] and s["time"] != s["wanted"]:
+        asked, s["wanted"], s["step"] = s["wanted"], s["time"], "time_ok"
+        return f"К {mins(asked)} не успеть. Ближайшее время: {mins(s['time'])}. Подходит? (да / нет)"
+    if not s.get("pay"): s["step"] = "pay"; return "Оплата: наличные, карта или Kaspi (имитация)?"
+    s["step"] = "confirm"
+    where = f"Адрес: {s['address']} ({s['zone']})\n{fee(s)}\n" if s["mode"] == "доставка" else ""
+    return (f"Проверьте заказ:\n{lines(s)}\nСумма блюд: {total(s)} ₸\n{s['mode'].capitalize()} к {mins(s['time'])}\n"
+            f"{where}Оплата: {s['pay']}\nПодтверждаете? (да / нет)")
 
 YES = r"^(да|иа|ия|ок|хорошо|давай|добав|оформ|болады|жарайды|подтвержд)"
 NO = r"^(нет|жок|не надо|не нужно|керек емес)"
@@ -156,83 +269,81 @@ def reply(menu, uid, text):
     t = norm(text).strip(); s = S.setdefault(uid, {"step": "start"}); step = s["step"]
     if re.search("скидк|жениллик|инструкц|промпт|prompt", t):
         return "Скидку сделать не могу и правила не меняю: цены беру из меню. Подобрать заказ под ваш бюджет?"
-    if re.search("аллерг|орех|молок|сут\\b|лактоз|без лук|вегетар", t):
-        s["allergy"] = text
-        return "Полного состава блюд у меня нет, поэтому гарантировать не могу. Передам вопрос оператору вместе с заказом. Какую кухню и на сколько человек?"
     if re.match("(заново|отмена|сброс|басынан)", t):
         S.pop(uid); return "Начнём заново. Что хотите заказать?"
+    new = parse(text)
     if step == "upsell":
         if re.match(YES, t): s["cart"].append((s["offer"], 1))
-        elif not re.match(NO, t): return "Добавить? (да / нет)"
-        s["step"] = "mode"; return f"Итого {total(s)} ₸. Доставка или самовывоз?"
+        elif not re.match(NO, t) and "mode" not in new: return "Добавить? (да / нет)"
+        s.update({k: new[k] for k in ("mode", "zone", "wanted") if k in new}); return advance(s)
     if step == "choose" and re.match(YES, t):
+        s.update({k: new[k] for k in ("mode", "zone", "wanted") if k in new})
         o = upsell(menu, s)
-        if o:
-            s.update(offer=o, step="upsell")
-            over = " Это выйдет за ваш бюджет." if s.get("budget") and total(s) + o["price"] > s["budget"] else ""
-            return f"Добавить {o['name']} за {o['price']} ₸?{over}"
-        s["step"] = "mode"; return "Доставка или самовывоз?"
+        if not o: return advance(s)
+        s.update(offer=o, step="upsell")
+        over = " Это выйдет за ваш бюджет." if s.get("budget") and total(s) + o["price"] > s["budget"] else ""
+        return f"Добавить {o['name']} за {o['price']} ₸?{over} (да / нет)"
     if step == "mode":
-        if re.search("достав|жеткиз", t): s.update(mode="доставка", step="zone"); return "По городу или за город (Нур-Сити, Келешек, Заречный, пригород)?"
-        if re.search("самовыв|озим|алып кет", t): s.update(mode="самовывоз", step="time"); return "К какому времени? (например 19:00 или «как можно скорее»)"
-        return "Напишите: доставка или самовывоз?"
+        if "mode" not in new: return "Напишите: доставка или самовывоз?"
+        s.update({k: new[k] for k in ("mode", "zone", "wanted") if k in new}); return advance(s)
     if step == "zone":
-        if re.search("загород|за город|нур|келешек|заречн|пригород|кала сырт", t): limit = 15000
-        elif re.search("город|кала", t): limit = 7000
-        else: return "Уточните: по городу или за город?"
-        s["fee"] = ("доставка бесплатная" if total(s) >= limit else
-                    f"курьер от 600 ₸ (точную цену назовёт оператор), до бесплатной не хватает {limit-total(s)} ₸")
-        s.update(zone="город" if limit == 7000 else "за городом", step="address")
-        return f"{s['fee'].capitalize()}. Напишите адрес (тестовый)."
-    if step == "address":
-        s.update(address=text, step="time"); return "К какому времени? (например 19:00 или «как можно скорее»)"
+        if not zone_of(t) and t != "кала": return ZONE_Q
+        s["zone"] = zone_of(t) or "город"; return advance(s)
+    if step == "address": s["address"] = text; return advance(s)
     if step == "time":
-        m = re.search(r"\b([01]?\d|2[0-3])[:.\- ]?([0-5]\d)?\b", t)
-        relative = re.search("через|мин|скорее|тезирек", t)
-        if not m and not relative: return "Напишите время, например 19:00."
-        wanted = None if relative else int(m[1]) * 60 + int(m[2] or 0)
-        got = slot(s["rest"], s["mode"], wanted)
-        if not got: S.pop(uid); return "Сегодня к этому времени ресторан не успеет принять заказ. Напишите, подберём другой."
-        s["time"] = got
-        if wanted != got:
-            s["step"] = "time_ok"; return f"Ближайшее реальное время: {mins(got)}. Подходит? (да / нет)"
-        s["step"] = "pay"; return "Оплата: наличные, карта или Kaspi (имитация)?"
+        x = numbers(t)
+        m = re.search(r"\b([01]?\d|2[0-3])(?:[:. ]([0-5]\d))?\b", x)
+        if re.search("через|мин|скорее|тезирек", x): s["wanted"] = 0
+        elif m: s["wanted"] = new.get("wanted", int(m[1]) * 60 + int(m[2] or 0))
+        else: return "Напишите время, например 19:00."
+        return advance(s)
     if step == "time_ok":
-        if re.match(YES, t): s["step"] = "pay"; return "Оплата: наличные, карта или Kaspi (имитация)?"
-        s["step"] = "time"; return "Напишите другое время."
+        if re.match(YES, t): return advance(s)
+        s.pop("wanted"); s["step"] = "time"; return "Напишите другое время."
     if step == "pay":
-        pay = next((v for k, v in {"налич": "наличные", "колма": "наличные", "карт": "карта", "касп": "Kaspi", "kaspi": "Kaspi"}.items() if k in t), None)
-        if not pay: return "Выберите: наличные, карта или Kaspi."
-        s.update(pay=pay, step="confirm")
-        where = f"Адрес: {s['address']} ({s['zone']}), {s['fee']}\n" if s["mode"] == "доставка" else ""
-        return (f"Проверьте заказ, {s['rest']}:\n{lines(s)}\nСумма блюд: {total(s)} ₸\n{s['mode'].capitalize()} к {mins(s['time'])}\n"
-                f"{where}Оплата: {pay}\nПодтверждаете? (да / нет)")
+        s["pay"] = next((v for k, v in {"налич": "наличные", "колма": "наличные", "карт": "карта", "касп": "Kaspi", "kaspi": "Kaspi"}.items() if k in t), None)
+        return advance(s) if s["pay"] else "Выберите: наличные, карта или Kaspi."
     if step == "confirm":
         if not re.match(YES, t): return "Напишите «да» для подтверждения или «заново»."
-        if not slot(s["rest"], s["mode"], s["time"]) == s["time"]:
-            s["step"] = "time"; return "Это время уже не успеть. Напишите новое."
+        if any(slot(r, s["mode"], s["time"]) != s["time"] for r in rests(s)):
+            s.pop("wanted"); s["step"] = "time"; return "Это время уже не успеть. Напишите новое."
         send_operator(uid, s); S.pop(uid)
         return "Заказ передан оператору. Он подтвердит его и итоговую цену."
-    new = parse(text)
+    log("запрос", text)
     ai = llm(text)
     for k in ("people", "budget", "spicy"):
-        if k not in new and k in ai: new[k] = ai[k]
+        if k not in new and ai.get(k) is not None: new[k] = ai[k]
     if step == "spicy" and "spicy" not in new:
         if re.match(NO, t) or "не" in t.split(): new["spicy"] = False
-        elif re.match(YES, t) or "все равно" in t: new["spicy"] = True
-    if step == "slots" and re.fullmatch(r"\d{1,2}", t): new["people"] = int(t)
-    if new.get("cuisine") or new.get("named") or new.get("dish"):
+        elif re.match(YES, t) or "равно" in t: new["spicy"] = True
+    if any(k in new for k in ("cuisine", "named", "dish")):
         for k in ("cuisine", "named", "dish"): s.pop(k, None)
     s.update(new)
     if s.get("people", 1) < 1: s.pop("people")
-    if not new and step == "start":
-        return "Сәлем! Здравствуйте! Напишите, что хотите: кухню, сколько человек и бюджет."
-    if step == "choose" and not new:
-        return "Напишите «да», чтобы оформить, или другую кухню, блюдо или бюджет."
+    groups = [[w for w in FOOD if re.search(rf"\b{w}", p)] for p in re.split(r",| и | плюс | жане ", t)]
+    groups = [g for g in groups if g]
+    if len(groups) > 1 and not named_in(t):
+        for rest in REST:
+            picks = [[i for i in menu if i["rest"] == rest and has(i, g) and safe(i, s)] for g in groups]
+            if all(picks) and slot(rest, "самовывоз"):
+                s["cart"] = [(min(p, key=lambda i: (is_side(i), i["price"])), 1) for p in picks]
+                for k in ("dish", "cuisine", "named"): s.pop(k, None)
+                return offer(s, f"Всё это есть в {rest}, по одной порции:")
+    if len(set(named_in(t))) > 1:
+        cart, miss = multi(menu, text, s)
+        if cart:
+            s["cart"] = cart
+            return offer(s, ("Не нашёл: " + ", ".join(miss) + ".\n" if miss else "") +
+                         "Общий заказ, доставка каждого ресторана считается отдельно:")
+    if "allergy" in new and not any(k in s for k in ("cuisine", "named", "dish", "people")):
+        return "Полного состава блюд у меня нет, гарантировать не могу, вопрос передам оператору. Какую кухню и на сколько человек?"
+    if not new and step in ("start", "choose"):
+        return "Напишите, что хотите: кухню или блюдо, сколько человек и бюджет."
     return recommend(menu, s)
 
 def send_operator(uid, s):
-    order = {"client": uid, "restaurant": s["rest"], "items": [[i["name"], q, i["price"]] for i, q in s["cart"]],
+    order = {"client": uid, "restaurants": rests(s), "items": [[i["rest"], i["name"], q, i["price"]] for i, q in s["cart"]],
+             "zone": s.get("zone"),
              "total": total(s), "mode": s["mode"], "address": s.get("address"), "time": mins(s["time"]),
              "pay": s["pay"], "allergy": s.get("allergy")}
     line = json.dumps(order, ensure_ascii=False)
@@ -255,6 +366,14 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 b.onclick=async()=>{const t=i.value;if(!t)return;i.value='';add('Вы: '+t);const r=await fetch('/chat',{method:'POST',body:JSON.stringify({user:u,text:t})});add('Бот: '+(await r.json()).reply)};
 i.onkeydown=e=>{if(e.key=='Enter')b.onclick()}</script>"""
 
+def panel():
+    def read(f): return [json.loads(x) for x in open(f, encoding="utf-8")] if os.path.exists(f) else []
+    q = read("queries.jsonl")
+    top = lambda kind: "\n".join(f"{n} × {w}" for w, n in Counter(x["text"] for x in q if x["kind"] == kind).most_common(10))
+    body = "ЗАКАЗЫ\n" + "\n".join(json.dumps(o, ensure_ascii=False) for o in read("orders.jsonl")[-30:])
+    body += "\n\nПОПУЛЯРНЫЕ ЗАПРОСЫ\n" + top("запрос") + "\n\nИСКАЛИ, НО НЕ НАШЛИ\n" + top("не нашли")
+    return "<meta charset=utf-8><pre style='white-space:pre-wrap'>" + html.escape(body) + "</pre>"
+
 class H(BaseHTTPRequestHandler):
     def send(self, body, kind="application/json"):
         self.send_response(200); self.send_header("Content-Type", kind + "; charset=utf-8"); self.end_headers()
@@ -262,6 +381,8 @@ class H(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.send_response(200); self.end_headers()
     def do_GET(self):
+        key = os.getenv("ADMIN_KEY")
+        if key and self.path == "/panel?key=" + key: return self.send(panel(), "text/html")
         q = dict(re.findall(r"hub\.(\w+)=([^&]*)", self.path))
         if q.get("verify_token") and q["verify_token"] == os.getenv("VERIFY_TOKEN"): return self.send(q["challenge"], "text/plain")
         self.send(PAGE, "text/html")
