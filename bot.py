@@ -437,6 +437,16 @@ def panel():
     body += "\n\nПОПУЛЯРНЫЕ ЗАПРОСЫ\n" + top("запрос") + "\n\nИСКАЛИ, НО НЕ НАШЛИ\n" + top("не нашли")
     return "<meta charset=utf-8><pre style='white-space:pre-wrap'>" + html.escape(body) + "</pre>"
 
+def send_whatsapp(to, text):
+    out = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to, "type": "text", "text": {"body": text}}
+    if os.getenv("D360_KEY"):
+        url, head = "https://waba-sandbox.360dialog.io/v1/messages", {"D360-API-KEY": os.getenv("D360_KEY")}
+    else:
+        url = f"https://graph.facebook.com/{os.getenv('GRAPH_VERSION')}/{os.getenv('PHONE_ID')}/messages"
+        head = {"Authorization": "Bearer " + os.getenv("WA_TOKEN", "")}
+    head.update({"Content-Type": "application/json", "User-Agent": "mk-bot"})
+    urllib.request.urlopen(urllib.request.Request(url, json.dumps(out).encode(), head), timeout=10)
+
 class H(BaseHTTPRequestHandler):
     def send(self, body, kind="application/json"):
         self.send_response(200); self.send_header("Content-Type", kind + "; charset=utf-8"); self.end_headers()
@@ -457,16 +467,11 @@ class H(BaseHTTPRequestHandler):
                 cart = S.get(str(data["user"]), {}).get("cart", [])
                 return self.send(json.dumps({"reply": answer, "cart": [[i["name"], i["rest"], q, i["price"] * q] for i, q in cart],
                                              "sent": "передан оператору" in answer}, ensure_ascii=False))
-            for e in data.get("entry", []):          # Meta Cloud API
-                for c in e["changes"]:
-                    for m in c["value"].get("messages", []):
-                        if m.get("type") != "text": continue
-                        out = {"messaging_product": "whatsapp", "to": m["from"],
-                               "text": {"body": reply(MENU, m["from"], m["text"]["body"])}}
-                        urllib.request.urlopen(urllib.request.Request(
-                            f"https://graph.facebook.com/{os.getenv('GRAPH_VERSION')}/{os.getenv('PHONE_ID')}/messages",
-                            json.dumps(out).encode(), {"Authorization": "Bearer " + os.getenv("WA_TOKEN", ""),
-                            "Content-Type": "application/json"}), timeout=10)
+            msgs = list(data.get("messages", []))     # старый формат песочницы
+            for e in data.get("entry", []):           # формат Cloud API (Meta и 360dialog)
+                for c in e.get("changes", []): msgs += c.get("value", {}).get("messages", [])
+            for m in msgs:
+                if m.get("type") == "text": send_whatsapp(m["from"], reply(MENU, m["from"], m["text"]["body"]))
         except Exception as ex: print("ERR:", ex)
         self.send("{}")
 
