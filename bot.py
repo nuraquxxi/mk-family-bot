@@ -228,11 +228,28 @@ def recommend(menu, s):
                  "Afsona Family": "семейный ресторан с детским меню", "NAN": "пекарня и завтраки", "Traveler": "кофейня"}
         why = label[rest] + (", и там есть то, что вы просили" if s.get("dish") else ", подходит под число гостей и бюджет")
         return offer(s, f"{missing}Советую {rest}: {why}.")
+    if s.get("dish") and s.get("budget"):
+        pool = [i for i in menu if has(i, s["dish"]) and want in (None, i["rest"]) and slot(i["rest"], "самовывоз") and safe(i, s)]
+        if pool:
+            i = min(pool, key=lambda i: (not all(w in norm(i["name"]) for w in s["dish"]), i["price"]))
+            n = min(s["people"], s["budget"] // i["price"])
+            if not n:
+                s["cart"], s["step"] = [], "start"
+                return f"До {s['budget']} ₸ такое блюдо не взять: самое доступное, {i['name']} ({i['rest']}), стоит {i['price']} ₸. Напишите другой бюджет или блюдо."
+            s["cart"] = [(i, n)]
+            return offer(s, f"{missing}В бюджет {s['budget']} ₸ помещается {n} шт. на {s['people']} чел. "
+                            f"Чтобы было по одной каждому, нужно {i['price'] * s['people']} ₸.")
     cheap = [i for i in menu if (has(i, s["dish"]) if s.get("dish") else not is_side(i, s)) and want in (None, i["rest"])
              and slot(i["rest"], "самовывоз") and safe(i, s)]
     if not cheap and s.get("exclude"):
         return ("По описаниям блюд подходящего без этих продуктов не нашёл. Полного состава у нас нет, "
                 "уточните у оператора или напишите другую кухню.")
+    if not cheap:
+        late = [i["rest"] for i in menu if (want in (None, i["rest"])) and (not s.get("dish") or has(i, s["dish"]))]
+        if late and not slot(late[0], "самовывоз"):
+            r = late[0]
+            return (f"Сегодня уже не успеть: {r} работает до {mins(REST[r][1])}, а на заказ нужно минимум 60 минут. "
+                    "Выберите другое блюдо или ресторан, который ещё открыт (NAN, AFSONA, Sarqyt).")
     if not cheap: return missing + "Подходящего сейчас не нашёл. Напишите другую кухню или пожелание."
     i = min(cheap, key=lambda x: x["price"]); s.pop("budget", None); s["cart"] = [(i, s["people"])]
     return offer(s, f"{missing}В этот бюджет уложиться не получится. Самый доступный вариант:")
@@ -308,6 +325,10 @@ def reply(menu, uid, text):
     if re.match("(заново|отмена|сброс|басынан)", t):
         S.pop(uid); return "Начнём заново. Что хотите заказать?"
     new = parse(text)
+    if "budget" in new and s.get("cart") and step not in ("address", "slots", "spicy"):
+        s.update({k: new[k] for k in ("budget", "people", "dish") if k in new})
+        for k in ("offer",): s.pop(k, None)
+        return recommend(menu, s)
     changed = edit_cart(menu, s, t)
     if changed:
         head = f"{changed}\n{lines(s)}\nИтого {total(s)} ₸."
@@ -427,12 +448,15 @@ class H(BaseHTTPRequestHandler):
         if key and self.path == "/panel?key=" + key: return self.send(panel(), "text/html")
         q = dict(re.findall(r"hub\.(\w+)=([^&]*)", self.path))
         if q.get("verify_token") and q["verify_token"] == os.getenv("VERIFY_TOKEN"): return self.send(q["challenge"], "text/plain")
-        self.send(PAGE, "text/html")
+        self.send(open("index.html", encoding="utf-8").read() if os.path.exists("index.html") else PAGE, "text/html")
     def do_POST(self):
         try:
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/chat":
-                return self.send(json.dumps({"reply": reply(MENU, str(data["user"]), str(data["text"]))}, ensure_ascii=False))
+                answer = reply(MENU, str(data["user"]), str(data["text"]))
+                cart = S.get(str(data["user"]), {}).get("cart", [])
+                return self.send(json.dumps({"reply": answer, "cart": [[i["name"], i["rest"], q, i["price"] * q] for i, q in cart],
+                                             "sent": "передан оператору" in answer}, ensure_ascii=False))
             for e in data.get("entry", []):          # Meta Cloud API
                 for c in e["changes"]:
                     for m in c["value"].get("messages", []):

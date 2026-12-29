@@ -1,0 +1,65 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MK Family: заказ в чате</title>
+<style>
+:root{--bg:#10271f;--panel:#fbf6ea;--ink:#17241e;--gold:#f2b544;--mute:#a9bdb2;--line:#e6dcc4}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--panel);min-height:100vh}
+main{max-width:1180px;margin:auto;padding:24px;display:grid;grid-template-columns:1fr 440px;gap:32px}
+h1{font:700 clamp(34px,5vw,58px)/1.05 Georgia,serif;margin:12px 0}
+h1 em{color:var(--gold)}
+.sub{color:var(--mute);max-width:520px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin:24px 0}
+.r{border:1px solid #2c4a3d;border-radius:14px;padding:12px;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer}
+.r:hover{border-color:var(--gold)}.r small{display:block;color:var(--mute)}
+.receipt{background:var(--panel);color:var(--ink);border-radius:6px;padding:16px;border-bottom:4px dashed var(--bg);font-family:ui-monospace,monospace;font-size:14px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px dotted var(--line)}
+.chat{background:var(--panel);color:var(--ink);border-radius:22px;display:flex;flex-direction:column;height:calc(100vh - 48px);min-height:520px;position:sticky;top:24px;overflow:hidden}
+header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:85%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;background:#fff;border:1px solid var(--line);align-self:flex-start}
+.me{align-self:flex-end;background:var(--bg);color:var(--panel);border:0}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:8px 16px}
+.chips button,header button{white-space:nowrap;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:20px;padding:6px 12px;cursor:pointer}
+.in{display:flex;gap:8px;padding:12px 16px 16px}
+input{flex:1;min-width:0;border:1px solid var(--line);border-radius:24px;padding:12px 16px;font:inherit}
+#go{border:0;background:var(--gold);border-radius:24px;padding:0 20px;font-weight:700;cursor:pointer}
+@media(max-width:860px){main{grid-template-columns:1fr;padding:14px}.chat{order:-1;position:static;height:80vh}}
+</style>
+<main>
+<section>
+<p class="sub">MK Family · Актобе</p>
+<h1>Один чат.<br><em>Восемь кухонь.</em></h1>
+<p class="sub">Напишите, чего хочется, сколько вас и какой бюджет. По-русски, қазақша или вперемешку.</p>
+<div class="grid" id="rs"></div>
+<div class="receipt"><b>ВАШ ЧЕК</b><div id="bill">Пока пусто</div></div>
+</section>
+<section class="chat">
+<header><b>Помощник MK Family</b><button id="reset">Начать заново</button></header>
+<div id="log" aria-live="polite"></div>
+<div class="chips" id="chips"></div>
+<div class="in"><input id="i" placeholder="Напишите сообщение…" aria-label="Сообщение"><button id="go">Отправить</button></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id),uid='web-'+Math.random().toString(36).slice(2);
+let busy=false;
+const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e};
+function add(text,cls){const m=el('div','m '+cls,text);$('log').append(m);$('log').scrollTop=1e9;return m}
+async function send(text){
+ if(busy||!text.trim())return;busy=true;add(text,'me');$('i').value='';const m=add('печатает…','');
+ try{const d=await(await fetch('/chat',{method:'POST',body:JSON.stringify({user:uid,text})})).json();
+  m.textContent=d.reply;
+  if(!d.sent){const b=$('bill');b.textContent=d.cart.length?'':'Пока пусто';let sum=0;
+   for(const[n,r,q,p]of d.cart){sum+=p;const row=el('div','row','');row.append(el('span','',n+' × '+q+' · '+r),el('span','',p+' ₸'));b.append(row)}
+   if(sum){const row=el('div','row','');row.append(el('b','','Блюда'),el('b','',sum+' ₸'));b.append(row)}}
+ }catch(e){m.textContent='Нет связи с ботом. Подождите минуту и отправьте ещё раз.'}
+ busy=false;$('log').scrollTop=1e9}
+const chip=(label,text)=>{const b=el('button','',label);b.onclick=()=>send(text||label);$('chips').append(b)};
+['Что-нибудь до 5 000 ₸','Нас двое, азиатское до 7 000','маған екі адамға бірдеңе','да','нет','доставка','самовывоз','по городу','Kaspi'].forEach(x=>chip(x));
+for(const[n,k,h,q]of[['Taksim Fast Food','донеры, пиде','10–24','донер'],['Wok Point','вок, рамен, роллы','10–24','азиатское'],['Friday','халал-фастфуд','10–24','из friday'],['NAN Cakes&Bakes','пекарня, завтраки','07–01','завтрак'],['AFSONA','узбекская','09–02','узбекское'],['Afsona Family','семейный','09–02','из afsona family'],['Sarqyt','казахская','11–01','казахское'],['Traveler’s Coffee','кофейня','07–02','кофе']]){
+ const b=el('button','r','');b.append(el('b','',n),el('small','',k+' · '+h));b.onclick=()=>send(q);$('rs').append(b)}
+$('go').onclick=()=>send($('i').value);
+$('i').onkeydown=e=>{if(e.key==='Enter')send($('i').value)};
+$('reset').onclick=async()=>{await send('заново');$('log').textContent='';$('bill').textContent='Пока пусто';hi()};
+const hi=()=>add('Сәлем! Здравствуйте! Что будем заказывать?','');hi();
+</script>
