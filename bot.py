@@ -1,15 +1,15 @@
-"""MK Family: мозг бота. Один код для Salebot, веб-чата и Meta Cloud API.
+
 Запуск: python bot.py  (рядом файл MK_Family_menu_database.csv)"""
 import csv, html, json, os, re, datetime as dt, urllib.request
 from collections import Counter
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-TZ = dt.timezone(dt.timedelta(hours=5))          # Актобе
+TZ = dt.timezone(dt.timedelta(hours=5))         
 now = lambda: dt.datetime.now(TZ)
 KZ = str.maketrans("әғқңөұүіһё", "агкноууихе")
 norm = lambda s: str(s).lower().translate(KZ)
 
-# часы работы из условия кейса, в минутах от полуночи
+
 REST = {"Taksim Fast Food": (600, 1440), "Wok Point": (600, 1440), "Friday": (600, 1440),
         "NAN": (420, 1500), "AFSONA": (540, 1560), "Afsona Family": (540, 1560),
         "Sarqyt": (660, 1500), "Traveler": (420, 1500)}   # Traveler 52а открыт с 08:00
@@ -54,7 +54,7 @@ def has(i, words):
     return all(w in norm(i["name"]) + " " + i["cat"] for w in words)
 
 def llm(text):
-    """Модель только извлекает параметры. Ответы и цены формирует код."""
+
     if not os.getenv("LLM_KEY"): return {}
     prompt = ("Извлеки из сообщения гостя (русский/казахский/смесь) только JSON: "
               '{"people":int|null,"budget":int|null,"cuisine":str|null (по-русски),'
