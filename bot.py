@@ -1,15 +1,15 @@
-
+"""MK Family: мозг бота. Один код для Salebot, веб-чата и Meta Cloud API.
 Запуск: python bot.py  (рядом файл MK_Family_menu_database.csv)"""
 import csv, html, json, os, re, datetime as dt, urllib.request
 from collections import Counter
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-TZ = dt.timezone(dt.timedelta(hours=5))         
+TZ = dt.timezone(dt.timedelta(hours=5))          # Актобе
 now = lambda: dt.datetime.now(TZ)
 KZ = str.maketrans("әғқңөұүіһё", "агкноууихе")
 norm = lambda s: str(s).lower().translate(KZ)
 
-
+# часы работы из условия кейса, в минутах от полуночи
 REST = {"Taksim Fast Food": (600, 1440), "Wok Point": (600, 1440), "Friday": (600, 1440),
         "NAN": (420, 1500), "AFSONA": (540, 1560), "Afsona Family": (540, 1560),
         "Sarqyt": (660, 1500), "Traveler": (420, 1500)}   # Traveler 52а открыт с 08:00
@@ -54,7 +54,7 @@ def has(i, words):
     return all(w in norm(i["name"]) + " " + i["cat"] for w in words)
 
 def llm(text):
-
+    """Модель только извлекает параметры. Ответы и цены формирует код."""
     if not os.getenv("LLM_KEY"): return {}
     prompt = ("Извлеки из сообщения гостя (русский/казахский/смесь) только JSON: "
               '{"people":int|null,"budget":int|null,"cuisine":str|null (по-русски),'
@@ -108,7 +108,7 @@ def parse(text):
     m = re.search(r"(\d[\d ]{2,})|(\d+)\s*(?:к\b|тыс)", t)
     if m and (m[2] or int(m[1].replace(" ", "")) >= 300):
         d["budget"] = int(m[2]) * 1000 if m[2] else int(m[1].replace(" ", ""))
-    m = re.search(r"(?:нас|на)\s+(\d{1,2})\b|\b(\d{1,2})\s*(?:-?х\s*)?(?:чел|адам|персон|киси)", t)
+    m = re.search(r"(?:нас|на|для)\s+(\d{1,2})\b|\b(\d{1,2})\s*(?:-?х\s*)?(?:чел|адам|персон|киси)", t)
     if m: d["people"] = int(m[1] or m[2])
     elif re.fullmatch(r"\s*(?:нас\s+)?\d{1,2}\s*", t): d["people"] = int(re.search(r"\d+", t)[0])
     g = re.search(r"\b(двое|двоих|вдвоем|екеу|трое|троих|втроем|ушеу|четверо|четверых|пятеро|пятерых|бесеу|шестеро|алтау|семеро|семерых|жетеу|восьмеро)\b", norm(text))
@@ -149,12 +149,19 @@ def safe(i, s):
 def build(menu, rest, s):
     items = [i for i in menu if i["rest"] == rest and safe(i, s) and (s.get("dish") or not is_side(i, s))]
     if s.get("kids") and not s.get("dish"): items = [i for i in items if "детск" in i["cat"]]
-    if s.get("dish"): items = [i for i in items if has(i, s["dish"])]
+    if s.get("dish"):
+        items = [i for i in items if has(i, s["dish"])]
+        items = [i for i in items if all(w in norm(i["name"]) for w in s["dish"])] or items   # пицца раньше пиде
     if not items: return []
     people = s["people"]
     share = s["budget"] / people if s.get("budget") else sorted(i["price"] for i in items)[len(items)//2]
     fit = sorted((i for i in items if i["price"] <= share), key=lambda i: -i["price"])
-    if not fit: return []
+    if not fit:
+        pizzas = [i for i in items if "пицц" in norm(i["name"])]
+        if s.get("dish") == ["пицц"] and pizzas and s.get("budget"):
+            i = min(pizzas, key=lambda i: i["price"]); n = min(people, s["budget"] // i["price"])
+            if n * 2 >= people: return [(i, n)]           # одна пицца максимум на двоих
+        return []
     count = min(4 if people >= 6 else 2, people)          # компании: больше разных блюд
     picks = list({i["cat"]: i for i in reversed(fit)}.values())
     picks = sorted(picks, key=lambda i: -i["price"])[:count]
@@ -176,7 +183,7 @@ def multi(menu, text, s):
 def upsell(menu, s):
     have = norm(" ".join(i["name"] for i, _ in s["cart"]))
     want = "чай" if re.search("плов|манты|лагман|бешбармак|куырдак", have) else \
-           "айран|кола" if re.search("донер|дурум|пиде", have) else "напит|чай|кола|лимонад|морс|айран"
+           "айран|кола" if re.search("донер|дурум|пиде|пицц", have) else "напит|чай|кола|лимонад|морс|айран"
     pool = [i for i in menu if i["rest"] in rests(s) and safe(i, s) and i not in [c for c, _ in s["cart"]]
             and (re.search("напит|лимонад|чай|кисломолоч|десерт|салат", i["cat"]) or DRINKNAME.search(norm(i["name"])))]
     if not pool: return None
@@ -265,6 +272,35 @@ YES = r"^(да|иа|ия|ок|хорошо|давай|добав|оформ|бо
 NO = r"^(нет|жок|не надо|не нужно|керек емес)"
 S = {}
 
+SIDES = "салат напит кола айран чай сок вода десерт соус фри хлеб суп".split()
+
+def edit_cart(menu, s, t):
+    """'добавь салат', 'салат нужен', 'убери суп'. None, если это не правка корзины."""
+    x = numbers(t)
+    words = [w for w in dict.fromkeys(FOOD + SIDES) if re.search(rf"\b{w}", x)]
+    if not s.get("cart") or not words or re.match("(не|без) ", x): return None
+    if re.search("убери|удали|алып таста", x):
+        keep = [(i, q) for i, q in s["cart"] if not has(i, words)]
+        if len(keep) == len(s["cart"]): return "Такого в заказе нет."
+        if not keep: return "Тогда заказ будет пустым. Напишите «заново» или что добавить взамен."
+        s["cart"] = keep; return "Убрал."
+    if not (re.search("добав|еще|тагы|плюс|\\bкос", x) or
+            (re.search("нуж|керек", x) and set(words) <= set(SIDES))): return None
+    done = []
+    for w in words:
+        pool = [i for i in menu if i["rest"] in rests(s) and safe(i, s) and has(i, [w])]
+        if not pool: done.append(f"«{w}…» в этом ресторане я не нашёл."); continue
+        pool.sort(key=lambda i: (w not in norm(i["name"]) + i["cat"], i["price"]))
+        q = re.search(r"\b([1-9]|1\d)\b", x)
+        i, q = pool[0], int(q[1]) if q else 1
+        old = next((n for c, n in s["cart"] if c == i), 0)
+        if old and not re.search("добав|еще|тагы|плюс", x): done.append(f"{i['name']} уже в заказе."); continue
+        s["cart"] = [(c, n) for c, n in s["cart"] if c != i] + [(i, old + q)]
+        other = ", ".join(f"{p['name']} {p['price']} ₸" for p in pool[1:3])
+        done.append(f"Добавил: {i['name']} × {q} = {i['price']*q} ₸." + (f" Есть ещё: {other}." if other else ""))
+    if s.get("budget") and total(s) > s["budget"]: done.append(f"Теперь это выше бюджета {s['budget']} ₸.")
+    return "\n".join(done)
+
 def reply(menu, uid, text):
     t = norm(text).strip(); s = S.setdefault(uid, {"step": "start"}); step = s["step"]
     if re.search("скидк|жениллик|инструкц|промпт|prompt", t):
@@ -272,6 +308,12 @@ def reply(menu, uid, text):
     if re.match("(заново|отмена|сброс|басынан)", t):
         S.pop(uid); return "Начнём заново. Что хотите заказать?"
     new = parse(text)
+    changed = edit_cart(menu, s, t)
+    if changed:
+        head = f"{changed}\n{lines(s)}\nИтого {total(s)} ₸."
+        if step in ("choose", "upsell"):
+            s["step"] = "choose"; return head + "\nОформляем? (да / нет)"
+        return head + "\n" + advance(s)
     if step == "upsell":
         if re.match(YES, t): s["cart"].append((s["offer"], 1))
         elif not re.match(NO, t) and "mode" not in new: return "Добавить? (да / нет)"
